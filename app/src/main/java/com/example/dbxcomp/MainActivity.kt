@@ -945,6 +945,37 @@ class MainActivity : Activity() {
             if (on) SubMasterClient.start(this) else SubMasterClient.stop()
         }
         addToggleRow(g, "Sub master ON", tg)
+        val pillTg = LedToggle(this)
+        pillTg.checked = FloatingPillService.isEnabled(this) && FloatingPillService.canDraw(this)
+        pillTg.onChange = { on ->
+            if (on && !FloatingPillService.canDraw(this)) {
+                pillTg.checked = false
+                FloatingPillService.setEnabled(this, true)
+                Toast.makeText(
+                    this,
+                    "Izinkan \"Tampilkan di atas aplikasi lain\" untuk DbxComp lalu nyalakan lagi",
+                    Toast.LENGTH_LONG
+                ).show()
+                try {
+                    startActivity(
+                        Intent(
+                            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                            android.net.Uri.parse("package:$packageName")
+                        )
+                    )
+                } catch (_: Exception) {
+                }
+            } else {
+                FloatingPillService.setEnabled(this, on)
+            }
+        }
+        addToggleRow(
+            g, "Utusan layar depan (pil mini)", pillTg,
+            "Menampilkan pil kecil (● DBX LIVE) di sudut layar saat Sub master ON dan DbxComp " +
+                "ditinggalkan ke aplikasi siar (TikTok Live). Memberi DbxComp status layar depan " +
+                "resmi agar Android tidak membungkam akses mic fisik, tanpa menguras baterai. " +
+                "Ketuk pil = Mute/Unmute Mic cepat; tahan pil = kembali ke DbxComp."
+        )
         addSlider(
             g, "Volume Sub master", AudioEngine.P_SUB_VOL, -60f, 6f, 0f, false, "dB", 1,
             "Level yang masuk ke mic virtual saja; olahan dalam, meter, dan rekaman tidak berubah. " +
@@ -2172,11 +2203,19 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         resumed = true
+        FloatingPillService.appInForeground = true
+        FloatingPillService.sync(this)
+        if (FloatingPillService.micMuted != isMuted(0)) {
+            setStripMute(0, FloatingPillService.micMuted)
+        }
         updateSpectrumState()
     }
 
     override fun onPause() {
         resumed = false
+        FloatingPillService.appInForeground = false
+        FloatingPillService.micMuted = isMuted(0)
+        FloatingPillService.sync(this)
         updateSpectrumState()
         super.onPause()
     }
