@@ -1101,7 +1101,7 @@ private:
         oboe::AudioStreamBuilder ib;
         ib.setDirection(oboe::Direction::Input)
             ->setPerformanceMode(oboe::PerformanceMode::LowLatency)
-            ->setSharingMode(oboe::SharingMode::Exclusive)
+            ->setSharingMode(oboe::SharingMode::Shared)
             ->setFormat(oboe::AudioFormat::Float)
             ->setChannelCount(channels)
             ->setSampleRate(outStream->getSampleRate())
