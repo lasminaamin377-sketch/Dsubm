@@ -11,14 +11,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # Kalau proyek diunggah sebagai satu file .zip, ekstrak dulu.
-      - name: Ekstrak zip jika ada
-        run: |
-          if [ ! -d app ] && ls ./*.zip >/dev/null 2>&1; then
-            unzip -q -o ./*.zip -d _unz
-            cp -r _unz/*/. .
-          fi
-          ls -la
+      - name: Bersihkan file txt nyasar
+        run: find app/src/main -name "*.txt" -delete || true
 
       - uses: actions/setup-java@v4
         with:
@@ -29,13 +23,16 @@ jobs:
         with:
           gradle-version: 8.7
 
-      - name: Pasang CMake untuk build native
+      - name: Pasang CMake
         run: echo "y" | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "cmake;3.22.1"
 
       - name: Build APK debug
-        run: gradle assembleDebug --no-daemon --stacktrace
+        run: gradle assembleDebug --no-daemon --stacktrace 2>&1 | tee build_log.txt
 
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: DbxComp-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
+          path: |
+            app/build/outputs/apk/debug/*.apk
+            build_log.txt
