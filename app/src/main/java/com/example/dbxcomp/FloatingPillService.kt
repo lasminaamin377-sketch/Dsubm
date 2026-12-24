@@ -1,69 +1,212 @@
-<?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://android.com">
+package com.example.dbxcomp
 
-    <uses-permission android:name="android.permission.RECORD_AUDIO" />
-    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
-    <!-- Tangkap suara internal HP: layanan foreground bertipe mediaProjection -->
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
-    <!-- Input mikrofon/line-in/USB tetap jalan di latar belakang -->
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
-    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <!-- Jaga CPU bangun saat audio berjalan di latar belakang -->
-    <uses-permission android:name="android.permission.WAKE_LOCK" />
-    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
-    <!-- v4.6: Utusan layar depan (pil mini di atas aplikasi siar agar hak mic tetap dilindungi) -->
-    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.graphics.Color
+import android.graphics.PixelFormat
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.os.Build
+import android.os.IBinder
+import android.provider.Settings
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.ViewConfiguration
+import android.view.WindowManager
+import android.widget.TextView
+import kotlin.math.abs
 
-    <uses-feature android:name="android.hardware.microphone" android:required="true" />
-    <uses-feature android:name="android.hardware.audio.low_latency" android:required="false" />
+/**
+ * v4.6: Utusan layar depan (Floating Pill) yang sangat ringan dan hemat baterai.
+ *
+ * Tugasnya memberi DbxComp status "visible window" resmi di mata Android ketika pengguna
+ * membuka aplikasi siar (TikTok Live, dll.), sehingga hak akses mikrofon fisik DbxComp tidak
+ * dibungkam oleh aturan prioritas latar belakang Android 10+.
+ */
+class FloatingPillService : Service() {
 
-    <application
-        android:allowBackup="false"
-        android:icon="@mipmap/ic_launcher"
-        android:roundIcon="@mipmap/ic_launcher_round"
-        android:label="DbxComp v3"
-        android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
-        <activity
-            android:name=".MainActivity"
-            android:exported="true"
-            android:screenOrientation="portrait">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-        </activity>
+    companion object {
+        const val ACTION_SYNC = "com.example.dbxcomp.PILL_SYNC"
+        private const val PREF = "dbxcomp"
+        private const val KEY_ENABLED = "floating_pill_enabled"
+        private const val KEY_X = "pill_x"
+        private const val KEY_Y = "pill_y"
 
-        <service
-            android:name=".CaptureService"
-            android:exported="false"
-            android:foregroundServiceType="mediaProjection" />
+        @Volatile
+        var appInForeground = false
 
-        <service
-            android:name=".MicService"
-            android:exported="false"
-            android:foregroundServiceType="microphone" />
+        @Volatile
+        var micMuted = false
 
-        <!-- Sumber suara internal ROOT (REMOTE_SUBMIX lewat helper su) -->
-        <service
-            android:name=".RootCaptureService"
-            android:exported="false"
-            android:foregroundServiceType="mediaPlayback" />
+        fun isEnabled(ctx: Context): Boolean =
+            ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).getBoolean(KEY_ENABLED, true)
 
-        <!-- v4.6: Utusan layar depan ringan saat Sub master aktif di latar belakang -->
-        <service
-            android:name=".FloatingPillService"
-            android:exported="false" />
+        fun setEnabled(ctx: Context, on: Boolean) {
+            ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().putBoolean(KEY_ENABLED, on).apply()
+            sync(ctx)
+        }
 
-        <!-- v3.8: penerima sambungan dari Shizuku (jalan C tanpa root) -->
-        <provider
-            android:name="rikka.shizuku.ShizukuProvider"
-            android:authorities="${applicationId}.shizuku"
-            android:multiprocess="false"
-            android:enabled="true"
-            android:exported="true"
-            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
-    </application>
+        fun canDraw(ctx: Context): Boolean =
+            Build.VERSION.SDK_INT < 23 || Settings.canDrawOverlays(ctx)
 
-</manifest>
+        /** Perbarui keadaan pil: tampil hanya bila Sub master aktif, fitur ON, izin ada, dan app di latar. */
+        fun sync(ctx: Context) {
+            val want = SubMasterClient.aktif && isEnabled(ctx) && canDraw(ctx) && !appInForeground
+            val intent = Intent(ctx, FloatingPillService::class.java).setAction(ACTION_SYNC)
+            if (want) {
+                try {
+                    ctx.startService(intent)
+                } catch (_: Throwable) {
+                }
+            } else {
+                try {
+                    ctx.stopService(intent)
+                } catch (_: Throwable) {
+                }
+            }
+        }
+    }
+
+    private var wm: WindowManager? = null
+    private var pill: TextView? = null
+    private var lp: WindowManager.LayoutParams? = null
+    private val bg = GradientDrawable()
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val want = SubMasterClient.aktif && isEnabled(this) && canDraw(this) && !appInForeground
+        if (!want) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        if (pill == null) showPill() else refreshStyle()
+        return START_NOT_STICKY
+    }
+
+    private fun showPill() {
+        val manager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        wm = manager
+        val d = resources.displayMetrics.density
+        val prefs = getSharedPreferences(PREF, Context.MODE_PRIVATE)
+
+        val tv = TextView(this)
+        tv.textSize = 11f
+        tv.typeface = Typeface.DEFAULT_BOLD
+        tv.gravity = Gravity.CENTER
+        tv.setPadding((10 * d).toInt(), (5 * d).toInt(), (10 * d).toInt(), (5 * d).toInt())
+        bg.cornerRadius = 14f * d
+        tv.background = bg
+
+        val type = if (Build.VERSION.SDK_INT >= 26)
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        else
+            @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_PHONE
+
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            type,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        )
+        params.gravity = Gravity.TOP or Gravity.START
+        params.x = prefs.getInt(KEY_X, (12 * d).toInt())
+        params.y = prefs.getInt(KEY_Y, (120 * d).toInt())
+
+        val slop = ViewConfiguration.get(this).scaledTouchSlop
+        var downRawX = 0f
+        var downRawY = 0f
+        var startX = 0
+        var startY = 0
+        var downTime = 0L
+        var moved = false
+
+        tv.setOnTouchListener { v, e ->
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downRawX = e.rawX
+                    downRawY = e.rawY
+                    startX = params.x
+                    startY = params.y
+                    downTime = System.currentTimeMillis()
+                    moved = false
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = e.rawX - downRawX
+                    val dy = e.rawY - downRawY
+                    if (!moved && (abs(dx) > slop || abs(dy) > slop)) moved = true
+                    if (moved) {
+                        params.x = (startX + dx).toInt()
+                        params.y = (startY + dy).toInt()
+                        try {
+                            manager.updateViewLayout(tv, params)
+                        } catch (_: Throwable) {
+                        }
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (moved) {
+                        prefs.edit().putInt(KEY_X, params.x).putInt(KEY_Y, params.y).apply()
+                    } else if (System.currentTimeMillis() - downTime >= 450L) {
+                        // Tahan >= 0,45 detik: buka kembali layar utama DbxComp
+                        val open = Intent(this, MainActivity::class.java)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                        startActivity(open)
+                    } else {
+                        // Ketuk singkat: toggle Mute Mic (strip A) langsung di native
+                        val nextMute = !micMuted
+                        micMuted = nextMute
+                        AudioEngine.setParam(0, AudioEngine.P_MUTE, if (nextMute) 1f else 0f)
+                        refreshStyle()
+                        v.performClick()
+                    }
+                    true
+                }
+                else -> false
+            }
+        }
+
+        pill = tv
+        lp = params
+        refreshStyle()
+        try {
+            manager.addView(tv, params)
+        } catch (_: Throwable) {
+            pill = null
+            stopSelf()
+        }
+    }
+
+    private fun refreshStyle() {
+        val tv = pill ?: return
+        val d = resources.displayMetrics.density
+        if (micMuted) {
+            bg.setColor(Color.argb(215, 195, 45, 40))
+            bg.setStroke((1.5f * d).toInt(), Color.rgb(255, 175, 170))
+            tv.setTextColor(Color.WHITE)
+            tv.text = "● DBX MUTE"
+        } else {
+            bg.setColor(Color.argb(195, 18, 36, 30))
+            bg.setStroke((1.5f * d).toInt(), Color.rgb(55, 215, 130))
+            tv.setTextColor(Color.rgb(185, 255, 215))
+            tv.text = "● DBX LIVE"
+        }
+    }
+
+    override fun onDestroy() {
+        pill?.let {
+            try {
+                wm?.removeView(it)
+            } catch (_: Throwable) {
+            }
+        }
+        pill = null
+        wm = null
+        super.onDestroy()
+    }
+}
