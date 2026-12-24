@@ -11,19 +11,12 @@ import android.os.Process
 import rikka.shizuku.Shizuku
 
 /**
- * Sub master (v4.5), sisi aplikasi: mengirim master DbxComp ke mic virtual.
- *
- * Alur: mesin native menyalin master (titik rekam) ke cincin -> thread pengirim di sini membaca
- * cincin (sudah dikali volume Sub master), mengubah ke 48000 Hz / 16-bit / stereo selang-seling,
- * lalu mengirim lewat Binder ke [SubMasterService] (UID 0) yang menulis ke mic virtual.
- *
- * ON/OFF tidak disimpan: selalu OFF saat aplikasi dibuka. Tidak mengubah fitur lain; bila gagal,
- * hanya Sub master yang berhenti dan alasannya ditampilkan.
+ * Sub master (v4.5 + v4.6), sisi aplikasi: mengirim master DbxComp ke mic virtual.
  */
 object SubMasterClient {
     private const val TARGET_RATE = 48000
     private const val TICK_MS = 5L
-    private const val SEPI_NOL_MS = 50L  // cincin kosong selama ini -> kirim hening agar mic virtual tetap berdetak
+    private const val SEPI_NOL_MS = 50L
 
     @Volatile var aktif = false
         private set
@@ -34,6 +27,7 @@ object SubMasterClient {
     @Volatile var onStatus: ((String) -> Unit)? = null
 
     private val ui = Handler(Looper.getMainLooper())
+    @Volatile private var appCtx: Context? = null
     @Volatile private var remote: IBinder? = null
     private var args: Shizuku.UserServiceArgs? = null
     @Volatile private var pengirim: Thread? = null
@@ -47,7 +41,6 @@ object SubMasterClient {
                 return
             }
             remote = binder
-            // registerAudioPolicy bisa memakan waktu: jangan di thread utama.
             Thread({ sambung(binder) }, "dbx-submaster-start").start()
         }
 
@@ -62,6 +55,7 @@ object SubMasterClient {
 
     fun start(ctx: Context) {
         if (aktif) return
+        appCtx = ctx.applicationContext
         ShizukuHelper.problem()?.let {
             set(it)
             return
@@ -69,7 +63,7 @@ object SubMasterClient {
         aktif = true
         set("Menyambung ke Shizuku (backend root)...")
         val a = Shizuku.UserServiceArgs(ComponentName(ctx.packageName, SubMasterService::class.java.name))
-            .daemon(false)  // mati bersama aplikasi: routing tidak boleh tertinggal membajak mic
+            .daemon(false)
             .processNameSuffix("submaster")
             .debuggable(false)
             .version(kodeVersi(ctx))
@@ -85,6 +79,7 @@ object SubMasterClient {
         val wasActive = aktif
         aktif = false
         pengirimJalan = false
+        appCtx?.let { FloatingPillService.sync(it) }
         runCatching { AudioEngine.nativeSetSubMaster(false) }
         val b = remote
         remote = null
@@ -100,7 +95,7 @@ object SubMasterClient {
         val d = Parcel.obtain()
         val r = Parcel.obtain()
         val hasil = try {
-            d.writeIntArray(intArrayOf(Process.myUid()))  // UID DbxComp: mic asli (Oboe) ada di proses ini
+            d.writeIntArray(intArrayOf(Process.myUid()))
             binder.transact(SubMasterService.KODE_MULAI, d, r, 0)
             r.readException()
             r.readString() ?: "error: service tidak menjawab"
@@ -110,7 +105,7 @@ object SubMasterClient {
             d.recycle()
             r.recycle()
         }
-        if (!aktif) {  // dimatikan selagi menunggu
+        if (!aktif) {
             if (hasil == "ok") kirimBerhenti(binder)
             return
         }
@@ -125,11 +120,11 @@ object SubMasterClient {
             it.start()
         }
         set("Aktif: master dikirim ke mic virtual")
+        appCtx?.let { FloatingPillService.sync(it) }
     }
 
     private fun kirimLoop(binder: IBinder) {
-        val buf = FloatArray(4096)  // 2048 frame
-        // pengubah laju (linear) bila mesin tidak berjalan di 48 kHz
+        val buf = FloatArray(4096)
         var prevL = 0f
         var prevR = 0f
         var fase = 1.0
@@ -151,7 +146,7 @@ object SubMasterClient {
                     }
                     bytes = frames * 4
                 } else {
-                    val rasio = rate.toDouble() / TARGET_RATE  // frame masukan per frame keluaran
+                    val rasio = rate.toDouble() / TARGET_RATE
                     var o = 0
                     for (i in 0 until frames) {
                         val cl = buf[2 * i]
@@ -173,7 +168,6 @@ object SubMasterClient {
                 val now = System.nanoTime()
                 if (kosongSejak == 0L) kosongSejak = now
                 if ((now - kosongSejak) / 1_000_000L >= SEPI_NOL_MS) {
-                    // Mesin berhenti / tidak ada audio: kirim hening sesuai waktu nyata.
                     val fr = ((now - lastNs) * TARGET_RATE / 1_000_000_000L).toInt().coerceIn(0, TARGET_RATE / 5)
                     if (fr > 0) {
                         if (out.size < fr * 4) out = ByteArray(fr * 4)
@@ -243,6 +237,7 @@ object SubMasterClient {
         val wasActive = aktif
         aktif = false
         pengirimJalan = false
+        appCtx?.let { FloatingPillService.sync(it) }
         runCatching { AudioEngine.nativeSetSubMaster(false) }
         remote = null
         Thread({ lepas() }, "dbx-submaster-lepas").start()
