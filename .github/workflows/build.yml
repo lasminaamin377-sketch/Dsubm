@@ -11,8 +11,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Bersihkan file txt nyasar
-        run: find app/src/main -name "*.txt" -delete || true
+      # Kalau proyek diunggah sebagai satu file .zip, ekstrak dulu.
+      - name: Ekstrak zip jika ada
+        run: |
+          if [ ! -d app ] && ls ./*.zip >/dev/null 2>&1; then
+            unzip -q -o ./*.zip -d _unz
+            cp -r _unz/*/. .
+          fi
+          ls -la
 
       - uses: actions/setup-java@v4
         with:
@@ -27,15 +33,9 @@ jobs:
         run: echo "y" | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "cmake;3.22.1"
 
       - name: Build APK debug
-        shell: bash
-        run: |
-          set -o pipefail
-          gradle assembleDebug --no-daemon --stacktrace 2>&1 | tee build_log.txt
+        run: gradle assembleDebug --no-daemon --stacktrace
 
       - uses: actions/upload-artifact@v4
-        if: always()
         with:
           name: DbxComp-debug-apk
-          path: |
-            app/build/outputs/apk/debug/*.apk
-            build_log.txt
+          path: app/build/outputs/apk/debug/*.apk
