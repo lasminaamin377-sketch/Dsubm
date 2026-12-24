@@ -942,10 +942,11 @@ class MainActivity : Activity() {
         val appSpinner = Spinner(this)
         styleSpinner(appSpinner)
         val pm = packageManager
-        val apps = pm.getInstalledApplications(0)
+        val populer = listOf("com.ss.android.ugc.trill", "com.zhiliaoapp.musically", "com.instagram.android", "sg.bigo.live", "com.shopee.id", "com.google.android.youtube")
+        val apps = pm.getInstalledApplications(PackageManager.GET_META_DATA)
             .filter { it.uid > 10000 && it.packageName != packageName && pm.getLaunchIntentForPackage(it.packageName) != null }
-            .sortedBy { pm.getApplicationLabel(it).toString().lowercase(Locale.US) }
-        val appNames = listOf("Semua aplikasi (tanpa kunci UID)") + apps.map { "${pm.getApplicationLabel(it)} (${it.packageName})" }
+            .sortedWith(compareBy({ val i = populer.indexOf(it.packageName); if (i >= 0) i else 999 }, { pm.getApplicationLabel(it).toString().lowercase(Locale.US) }))
+        val appNames = listOf("Semua aplikasi (mode v4.5)") + apps.map { "${pm.getApplicationLabel(it)} (${it.packageName})" }
         appSpinner.adapter = spinnerAdapter(appNames)
         val savedPkg = prefs.getString("broadcast_pkg", "") ?: ""
         val savedIdx = if (savedPkg.isEmpty()) 0 else (apps.indexOfFirst { it.packageName == savedPkg } + 1).coerceAtLeast(0)
@@ -965,8 +966,14 @@ class MainActivity : Activity() {
         val tg = LedToggle(this)
         subToggle = tg
         tg.checked = SubMasterClient.aktif
+        tg.isEnabled = true
         tg.onChange = { on ->
-            if (on) SubMasterClient.start(this) else SubMasterClient.stop()
+            appSpinner.isEnabled = !on
+            if (on) {
+                SubMasterClient.start(this)
+            } else {
+                SubMasterClient.stop()
+            }
         }
         addToggleRow(g, "Sub master ON", tg)
         val pillTg = LedToggle(this)
