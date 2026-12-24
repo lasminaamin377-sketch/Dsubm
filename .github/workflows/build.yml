@@ -23,11 +23,14 @@ jobs:
         with:
           gradle-version: 8.7
 
-      - name: Pasang CMake
+      - name: Pasang CMake untuk build native
         run: echo "y" | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "cmake;3.22.1"
 
       - name: Build APK debug
-        run: gradle assembleDebug --no-daemon --stacktrace 2>&1 | tee build_log.txt
+        shell: bash
+        run: |
+          set -o pipefail
+          gradle assembleDebug --no-daemon --stacktrace 2>&1 | tee build_log.txt
 
       - uses: actions/upload-artifact@v4
         if: always()
