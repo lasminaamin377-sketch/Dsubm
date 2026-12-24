@@ -17,13 +17,6 @@ import android.view.WindowManager
 import android.widget.TextView
 import kotlin.math.abs
 
-/**
- * v4.6: Utusan layar depan (Floating Pill) yang sangat ringan dan hemat baterai.
- *
- * Tugasnya memberi DbxComp status "visible window" resmi di mata Android ketika pengguna
- * membuka aplikasi siar (TikTok Live, dll.), sehingga hak akses mikrofon fisik DbxComp tidak
- * dibungkam oleh aturan prioritas latar belakang Android 10+.
- */
 class FloatingPillService : Service() {
 
     companion object {
@@ -50,7 +43,6 @@ class FloatingPillService : Service() {
         fun canDraw(ctx: Context): Boolean =
             Build.VERSION.SDK_INT < 23 || Settings.canDrawOverlays(ctx)
 
-        /** Perbarui keadaan pil: tampil hanya bila Sub master aktif, fitur ON, izin ada, dan app di latar. */
         fun sync(ctx: Context) {
             val want = SubMasterClient.aktif && isEnabled(ctx) && canDraw(ctx) && !appInForeground
             val intent = Intent(ctx, FloatingPillService::class.java).setAction(ACTION_SYNC)
