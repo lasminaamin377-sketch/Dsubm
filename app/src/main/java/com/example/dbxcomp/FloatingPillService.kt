@@ -153,12 +153,10 @@ class FloatingPillService : Service() {
                     if (moved) {
                         prefs.edit().putInt(KEY_X, params.x).putInt(KEY_Y, params.y).apply()
                     } else if (System.currentTimeMillis() - downTime >= 450L) {
-                        // Tahan >= 0,45 detik: buka kembali layar utama DbxComp
                         val open = Intent(this, MainActivity::class.java)
                             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
                         startActivity(open)
                     } else {
-                        // Ketuk singkat: toggle Mute Mic (strip A) langsung di native
                         val nextMute = !micMuted
                         micMuted = nextMute
                         AudioEngine.setParam(0, AudioEngine.P_MUTE, if (nextMute) 1f else 0f)
