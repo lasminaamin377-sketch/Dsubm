@@ -119,7 +119,8 @@ object AudioEngine {
     // v4.5: Sub master (keluaran master ke mic virtual). Hanya volume yang berupa parameter
     // (dB, ujung bawah = senyap); ON/OFF diatur lewat SubMasterClient dan tidak disimpan.
     const val P_SUB_VOL = P_RVB_BASE + RVB_PARAMS
-    const val P_COUNT = P_SUB_VOL + 1
+    const val P_INTER_VOL = P_SUB_VOL + 1
+    const val P_COUNT = P_INTER_VOL + 1
 
     /** v4.4: ID parameter reverb FDN: [i] = RV_*. */
     fun rvId(i: Int) = P_RVB_BASE + i
@@ -290,6 +291,7 @@ object AudioEngine {
      * [count] float stereo interleaved (L, R, L, R, ...).
      */
     external fun nativePushCapture(source: Int, data: FloatArray, count: Int)
+    external fun nativePushInteraction(data: FloatArray, count: Int)
 
     /** Mode rekam A/B (hanya sumber mono). Panggil sebelum rekaman dimulai. */
     external fun nativeSetRecordAB(ab: Boolean)

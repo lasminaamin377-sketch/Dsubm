@@ -30,6 +30,7 @@ class CaptureService : Service() {
         const val EXTRA_CODE = "code"
         const val EXTRA_DATA = "data"
         const val EXTRA_RATE = "rate"
+        const val EXTRA_TARGET_UID = "target_uid"
         private const val CHANNEL_ID = "dbxcomp_capture"
         private const val NOTIF_ID = 1
 
@@ -42,7 +43,11 @@ class CaptureService : Service() {
     private var projection: MediaProjection? = null
     @Volatile
     private var record: AudioRecord? = null
+    @Volatile
+    private var interRecord: AudioRecord? = null
     private var thread: Thread? = null
+    private var interThread: Thread? = null
+    private var interCfg: AudioPlaybackCaptureConfiguration? = null
 
     @Volatile
     private var capturing = false
@@ -57,10 +62,11 @@ class CaptureService : Service() {
         startForegroundCompat()
         val code = intent.getIntExtra(EXTRA_CODE, 0)
         val rate = intent.getIntExtra(EXTRA_RATE, 48000)
+        val targetUid = intent.getIntExtra(EXTRA_TARGET_UID, -1)
         val data: Intent? =
             if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra(EXTRA_DATA, Intent::class.java)
             else @Suppress("DEPRECATION") intent.getParcelableExtra(EXTRA_DATA)
-        val err = begin(code, data, rate)
+        val err = begin(code, data, rate, targetUid)
         if (err != null) {
             Log.e("DbxComp", err)
             report(err)
@@ -95,7 +101,7 @@ class CaptureService : Service() {
     }
 
     /** Mengembalikan pesan error, atau null kalau penangkapan sudah berjalan. */
-    private fun begin(code: Int, data: Intent?, rate: Int): String? {
+    private fun begin(code: Int, data: Intent?, rate: Int, targetUid: Int): String? {
         if (Build.VERSION.SDK_INT < 29) return "Tangkap suara internal butuh Android 10 ke atas"
         if (data == null) return "Izin tangkap suara tidak diberikan"
 
@@ -120,7 +126,10 @@ class CaptureService : Service() {
                 .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
                 .addMatchingUsage(AudioAttributes.USAGE_GAME)
                 .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
-            if (excludeSelf) b.excludeUid(Process.myUid())
+            if (excludeSelf) {
+                b.excludeUid(Process.myUid())
+                if (targetUid > 0) b.excludeUid(targetUid)
+            }
             return b.build()
         }
         val cfg = try {
@@ -169,6 +178,32 @@ class CaptureService : Service() {
                 }
             }
         }.also { it.start() }
+
+        if (targetUid > 0) {
+            try {
+                interCfg = AudioPlaybackCaptureConfiguration.Builder(proj).addMatchingUid(targetUid).build()
+                interRecord = openRecordWith(interCfg)
+                if (interRecord != null) {
+                    interThread = Thread {
+                        Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
+                        val ibuf = FloatArray(rate / 100 * 2)
+                        while (capturing) {
+                            val ir = interRecord
+                            val n = if (ir != null) ir.read(ibuf, 0, ibuf.size, AudioRecord.READ_BLOCKING) else -1
+                            if (n > 0) AudioEngine.nativePushInteraction(ibuf, n)
+                            else if (n < 0) {
+                                runCatching { interRecord?.stop() }
+                                interRecord?.release(); interRecord = null
+                                try { Thread.sleep(250) } catch (_: InterruptedException) { break }
+                                if (capturing) interRecord = openRecordWith(interCfg)
+                            }
+                        }
+                    }.also { it.start() }
+                }
+            } catch (e: Exception) {
+                Log.w("DbxComp", "Jalur interaksi UID gagal dibuka", e)
+            }
+        }
         return null
     }
 
@@ -176,8 +211,10 @@ class CaptureService : Service() {
     private var captureRate = 48000
 
     /** Membuat dan memulai AudioRecord untuk penangkapan suara internal; null kalau gagal. */
-    private fun openRecord(): AudioRecord? {
-        val cfg = captureCfg ?: return null
+    private fun openRecord(): AudioRecord? = openRecordWith(captureCfg)
+
+    private fun openRecordWith(cfg: AudioPlaybackCaptureConfiguration?): AudioRecord? {
+        if (cfg == null) return null
         val rate = captureRate
         val fmt = AudioFormat.Builder()
             .setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
@@ -219,15 +256,15 @@ class CaptureService : Service() {
     override fun onDestroy() {
         capturing = false
         try {
-            thread?.join(500)
+            thread?.join(500); interThread?.join(500)
         } catch (_: InterruptedException) {
         }
         try {
-            record?.stop()
+            record?.stop(); interRecord?.stop()
         } catch (_: Exception) {
         }
-        record?.release()
-        record = null
+        record?.release(); interRecord?.release()
+        record = null; interRecord = null
         projection?.stop()
         projection = null
         super.onDestroy()

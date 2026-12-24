@@ -29,6 +29,7 @@ object SubMasterClient {
     private val ui = Handler(Looper.getMainLooper())
     @Volatile private var appCtx: Context? = null
     @Volatile private var remote: IBinder? = null
+    @Volatile var targetUid: Int = -1
     private var args: Shizuku.UserServiceArgs? = null
     @Volatile private var pengirim: Thread? = null
     @Volatile private var pengirimJalan = false

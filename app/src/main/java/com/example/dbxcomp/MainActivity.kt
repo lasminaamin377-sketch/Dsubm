@@ -938,6 +938,30 @@ class MainActivity : Activity() {
                 "terjadi feedback. Keluaran monitor/headset tetap milik DbxComp. Selalu OFF saat " +
                 "aplikasi dibuka; berhenti sendiri saat STOP."
         )
+        g.addView(label("Aplikasi siar (eksklusif Sub master & jalur interaksi)", 12f))
+        val appSpinner = Spinner(this)
+        styleSpinner(appSpinner)
+        val pm = packageManager
+        val apps = pm.getInstalledApplications(0)
+            .filter { it.uid > 10000 && it.packageName != packageName && pm.getLaunchIntentForPackage(it.packageName) != null }
+            .sortedBy { pm.getApplicationLabel(it).toString().lowercase(Locale.US) }
+        val appNames = listOf("Semua aplikasi (tanpa kunci UID)") + apps.map { "${pm.getApplicationLabel(it)} (${it.packageName})" }
+        appSpinner.adapter = spinnerAdapter(appNames)
+        val savedPkg = prefs.getString("broadcast_pkg", "") ?: ""
+        val savedIdx = if (savedPkg.isEmpty()) 0 else (apps.indexOfFirst { it.packageName == savedPkg } + 1).coerceAtLeast(0)
+        appSpinner.setSelection(savedIdx)
+        fun updateTargetUid(pos: Int) {
+            val info = if (pos > 0) apps.getOrNull(pos - 1) else null
+            prefs.edit().putString("broadcast_pkg", info?.packageName ?: "").apply()
+            SubMasterClient.targetUid = info?.uid ?: -1
+        }
+        updateTargetUid(savedIdx)
+        appSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) = updateTargetUid(pos)
+            override fun onNothingSelected(p: AdapterView<*>?) {}
+        }
+        g.addView(appSpinner, LinearLayout.LayoutParams(MATCH, WRAP))
+
         val tg = LedToggle(this)
         subToggle = tg
         tg.checked = SubMasterClient.aktif
@@ -980,6 +1004,11 @@ class MainActivity : Activity() {
             g, "Volume Sub master", AudioEngine.P_SUB_VOL, -60f, 6f, 0f, false, "dB", 1,
             "Level yang masuk ke mic virtual saja; olahan dalam, meter, dan rekaman tidak berubah. " +
                 "Ujung bawah = senyap.", minIsOff = true
+        )
+        addSlider(
+            g, "Volume interaksi (direct monitor)", AudioEngine.P_INTER_VOL, -60f, 6f, 0f, false, "dB", 1,
+            "Suara dari aplikasi siar (tamu live / notifikasi) langsung ke telinga monitor tanpa efek " +
+                "dan tidak pernah bocor kembali ke Sub master maupun rekaman. Ujung bawah = senyap.", minIsOff = true
         )
         val st = TextView(this)
         st.textSize = 12f
@@ -2470,6 +2499,7 @@ class MainActivity : Activity() {
                     .putExtra(CaptureService.EXTRA_CODE, projCode)
                     .putExtra(CaptureService.EXTRA_DATA, projData)
                     .putExtra(CaptureService.EXTRA_RATE, rate)
+                    .putExtra(CaptureService.EXTRA_TARGET_UID, SubMasterClient.targetUid)
                 if (Build.VERSION.SDK_INT >= 26) startForegroundService(svc) else startService(svc)
             }
             if ((mask and AudioEngine.SRC_ROOT) != 0) {

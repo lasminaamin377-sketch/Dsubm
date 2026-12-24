@@ -39,7 +39,7 @@ class SubMasterService(private val ctx: Context?) : Binder() {
             val token = Binder.clearCallingIdentity()
             val hasil = try {
                 when (code) {
-                    KODE_MULAI -> mulai(data.createIntArray() ?: IntArray(0))
+                    KODE_MULAI -> mulai(data.createIntArray() ?: IntArray(0), data.readInt())
                     KODE_BERHENTI -> berhenti("dihentikan aplikasi")
                     else -> status()
                 }
@@ -57,7 +57,7 @@ class SubMasterService(private val ctx: Context?) : Binder() {
 
     private fun unwrap(e: Throwable): Throwable = (e as? java.lang.reflect.InvocationTargetException)?.cause ?: e
 
-    private fun mulai(uidKecuali: IntArray): String = synchronized(kunci) {
+    private fun mulai(uidKecuali: IntArray, targetUid: Int = -1): String = synchronized(kunci) {
         if (Process.myUid() != 0) {
             return "error: UID service ${Process.myUid()}, bukan 0. Jalankan Shizuku dengan backend Root Magisk."
         }
@@ -67,7 +67,7 @@ class SubMasterService(private val ctx: Context?) : Binder() {
         val s = SubMaster(c)
         try {
             // UID aplikasi DbxComp (dari aplikasi) + UID 0 service ini dikecualikan dari pengalihan mic.
-            s.mulai((uidKecuali.toList() + Process.myUid()).distinct().toIntArray())
+            s.mulai((uidKecuali.toList() + Process.myUid()).distinct().toIntArray(), targetUid)
         } catch (e: Throwable) {
             runCatching { s.berhenti() }
             pesan = "gagal: ${unwrap(e)}"

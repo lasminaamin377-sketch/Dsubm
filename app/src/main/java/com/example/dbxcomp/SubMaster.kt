@@ -1,7 +1,3 @@
-// Sub master (v4.5): keluaran master DbxComp ke mic virtual lewat AudioPolicy LOOP_BACK, supaya
-// aplikasi lain (TikTok Live, perekam suara) menerima hasil olahan. Kode ini disarikan dari DBX PoC
-// (ProbeService) dan harus berjalan di proses UID 0 (Shizuku UserService, backend Root Magisk):
-// lihat SubMasterService. Panggilan routing tidak diubah dari sumbernya.
 package com.example.dbxcomp
 
 import android.content.Context
@@ -18,7 +14,8 @@ class SubMaster(private val ctx: Context) {
     @Volatile var volume = 1f
     @Volatile private var hidup = false
     private var policy: Any? = null
-    private var track: AudioTrack? = null
+    private var trackStereo: AudioTrack? = null
+    private var trackMono: AudioTrack? = null
     private var pekerja: Thread? = null
     private val antrean = ArrayBlockingQueue<ShortArray>(4)
 
@@ -31,13 +28,9 @@ class SubMaster(private val ctx: Context) {
     private val polBuilderCls = Class.forName("android.media.audiopolicy.AudioPolicy\$Builder")
     private val intT = Int::class.javaPrimitiveType!!
 
-    /** Melempar exception bila gagal; tampilkan pesannya di layar. */
-    fun mulai(uidKecuali: IntArray) {
-        if (hidup) return
-
-        // 1. rekaman mana yang dibelokkan
+    private fun buildRule(uidKecuali: IntArray, targetUid: Int): Any {
         val rb = ruleBuilderCls.getConstructor().newInstance()
-        val addRule = ruleBuilderCls.getMethod("addRule", AudioAttributes::class.java, intT)
+        val addRuleAttr = ruleBuilderCls.getMethod("addRule", AudioAttributes::class.java, intT)
         val setPreset = AudioAttributes.Builder::class.java.getMethod("setCapturePreset", intT)
         val capRule = ruleCls.getField("RULE_MATCH_ATTRIBUTE_CAPTURE_PRESET").getInt(null)
         val presets = if (Build.VERSION.SDK_INT >= 29) intArrayOf(0, 1, 5, 6, 7, 9, 10)
@@ -47,52 +40,85 @@ class SubMaster(private val ctx: Context) {
             runCatching {
                 val b = AudioAttributes.Builder()
                 setPreset.invoke(b, p)
-                addRule.invoke(rb, b.build(), capRule)
+                addRuleAttr.invoke(rb, b.build(), capRule)
                 n++
             }
         }
         check(n > 0) { "tidak ada preset yang diterima" }
         val uidRule = ruleCls.getField("RULE_MATCH_UID").getInt(null)
-        val exclude = ruleBuilderCls.getMethod("excludeMixRule", intT, Any::class.java)
-        for (u in uidKecuali) exclude.invoke(rb, uidRule, Integer.valueOf(u))
-        val rule = ruleBuilderCls.getMethod("build").invoke(rb)
+        if (targetUid > 0) {
+            val addMixRule = ruleBuilderCls.getMethod("addMixRule", intT, Any::class.java)
+            addMixRule.invoke(rb, uidRule, Integer.valueOf(targetUid))
+        } else {
+            val exclude = ruleBuilderCls.getMethod("excludeMixRule", intT, Any::class.java)
+            for (u in uidKecuali) exclude.invoke(rb, uidRule, Integer.valueOf(u))
+        }
+        return ruleBuilderCls.getMethod("build").invoke(rb)
+    }
 
-        // 2. mix loopback
+    private fun buildLoopMix(rule: Any, channelMask: Int): Any {
         val fmt = AudioFormat.Builder()
             .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
             .setSampleRate(48000)
-            .setChannelMask(AudioFormat.CHANNEL_IN_STEREO)
+            .setChannelMask(channelMask)
             .build()
         val mb = mixBuilderCls.getConstructor(ruleCls).newInstance(rule)
         mixBuilderCls.getMethod("setFormat", AudioFormat::class.java).invoke(mb, fmt)
         val loop = mixCls.getField("ROUTE_FLAG_LOOP_BACK").getInt(null)
         mixBuilderCls.getMethod("setRouteFlags", intT).invoke(mb, loop)
-        val mix = mixBuilderCls.getMethod("build").invoke(mb)
+        return mixBuilderCls.getMethod("build").invoke(mb)
+    }
 
-        // 3. daftarkan policy
+    fun mulai(uidKecuali: IntArray, targetUid: Int = -1) {
+        if (hidup) return
+
+        val ruleStereo = buildRule(uidKecuali, targetUid)
+        val ruleMono = buildRule(uidKecuali, targetUid)
+        val mixStereo = buildLoopMix(ruleStereo, AudioFormat.CHANNEL_IN_STEREO)
+        val mixMono = buildLoopMix(ruleMono, AudioFormat.CHANNEL_IN_MONO)
+
         val pb = polBuilderCls.getConstructor(Context::class.java).newInstance(ctx)
-        polBuilderCls.getMethod("addMix", mixCls).invoke(pb, mix)
+        val addMix = polBuilderCls.getMethod("addMix", mixCls)
+        addMix.invoke(pb, mixStereo)
+        addMix.invoke(pb, mixMono)
         val pol = polBuilderCls.getMethod("build").invoke(pb)
         val rc = AudioManager::class.java.getMethod("registerAudioPolicy", polCls)
             .invoke(audio, pol) as Int
         check(rc == 0) { "registerAudioPolicy gagal, kode $rc" }
         policy = pol
 
-        // 4. track sumber mic virtual
         try {
-            val t = polCls.getMethod("createAudioTrackSource", mixCls).invoke(pol, mix) as? AudioTrack
-                ?: error("createAudioTrackSource mengembalikan null")
-            t.play()
-            track = t
+            val createSrc = polCls.getMethod("createAudioTrackSource", mixCls)
+            val ts = createSrc.invoke(pol, mixStereo) as? AudioTrack
+                ?: error("createAudioTrackSource stereo null")
+            val tm = createSrc.invoke(pol, mixMono) as? AudioTrack
+                ?: error("createAudioTrackSource mono null")
+            ts.play()
+            tm.play()
+            trackStereo = ts
+            trackMono = tm
             hidup = true
             antrean.clear()
             pekerja = Thread({
                 while (hidup) {
                     val blok = antrean.poll(100, TimeUnit.MILLISECONDS) ?: continue
-                    var off = 0
-                    while (hidup && off < blok.size) {
-                        val w = t.write(blok, off, blok.size - off, AudioTrack.WRITE_BLOCKING)
-                        if (w < 0) { hidup = false } else off += w
+                    val frames = blok.size / 2
+                    val mono = ShortArray(frames) { i ->
+                        ((blok[i * 2].toInt() + blok[i * 2 + 1].toInt()) / 2).toShort()
+                    }
+                    var offS = 0
+                    while (hidup && offS < blok.size) {
+                        val w = ts.write(blok, offS, blok.size - offS, AudioTrack.WRITE_NON_BLOCKING)
+                        if (w < 0) { hidup = false; break }
+                        if (w == 0) break
+                        offS += w
+                    }
+                    var offM = 0
+                    while (hidup && offM < mono.size) {
+                        val w = tm.write(mono, offM, mono.size - offM, AudioTrack.WRITE_NON_BLOCKING)
+                        if (w < 0) { hidup = false; break }
+                        if (w == 0) break
+                        offM += w
                     }
                 }
             }, "dbx-submaster").also { it.start() }
@@ -102,7 +128,6 @@ class SubMaster(private val ctx: Context) {
         }
     }
 
-    /** Panggil dari thread mixer tiap blok. Tidak pernah menahan mixer. */
     fun tulis(master: ShortArray, n: Int = master.size) {
         if (!hidup) return
         val v = volume
@@ -115,10 +140,13 @@ class SubMaster(private val ctx: Context) {
 
     fun berhenti() {
         hidup = false
-        runCatching { track?.stop() }
+        runCatching { trackStereo?.stop() }
+        runCatching { trackMono?.stop() }
         runCatching { pekerja?.join(1000) }
-        runCatching { track?.release() }
-        track = null
+        runCatching { trackStereo?.release() }
+        runCatching { trackMono?.release() }
+        trackStereo = null
+        trackMono = null
         pekerja = null
         policy?.let {
             runCatching {
