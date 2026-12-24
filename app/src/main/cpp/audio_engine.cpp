@@ -120,7 +120,8 @@ enum GlobalId {
     // v4.5: Sub master (keluaran master ke mic virtual). Hanya volume yang berupa parameter;
     // saklar ON/OFF diatur dari Kotlin lewat nativeSetSubMaster.
     G_SUB_VOL = G_RVB_BASE + 24,   // dB, <= -89 senyap
-    P_TOTAL = G_SUB_VOL + 1
+    G_INTER_VOL = G_SUB_VOL + 1,
+    P_TOTAL = G_INTER_VOL + 1
 };
 
 // v4.4: parameter reverb FDN strip A, indeks relatif terhadap G_RVB_BASE.
@@ -259,6 +260,7 @@ public:
         params[G_RVB_BASE + RV_EQ_ON].store(0.f);
         params[G_RVB_BASE + RV_SOLO].store(0.f);
         params[G_SUB_VOL].store(0.f);
+        params[G_INTER_VOL].store(0.f);
         for (int i = 0; i < VocalEq::kBands; ++i) params[G_RVB_BASE + RV_EQ0 + i].store(0.f);
         params[G_MBX_BASE + MBX_THRESH].store(-20.f);
         params[G_MBX_BASE + MBX_RATIO].store(4.f);
@@ -309,6 +311,7 @@ public:
         if (source == 1) capRing[0].write(data, frames);
         else if (source == 2) capRing[1].write(data, frames);
     }
+    void pushInteraction(const float* data, size_t frames) { interRing.write(data, frames); }
 
     // Rekam terpisah (v3.7): dipasang SEBELUM rekaman dimulai dan tidak diubah selama merekam.
     // Saat ON tiap frame berisi 4 nilai: vokal L, vokal R (mic setelah strip A + master jalur
@@ -576,6 +579,28 @@ public:
             }
         }
         if (spec && !split && nf > 0) tapPostMain.write(specPost[0].data(), nf);
+        if (nf > 0) {
+            size_t avail = interRing.available();
+            const size_t maxF = static_cast<size_t>(sampleRate * 0.12f);
+            const size_t tgtF = static_cast<size_t>(sampleRate * 0.03f);
+            if (avail > maxF) { interRing.skip(avail - tgtF); avail = tgtF; }
+            if (!interPrimed && avail >= tgtF) interPrimed = true;
+            size_t gotI = 0;
+            if (interPrimed) {
+                if (avail < static_cast<size_t>(nf)) interPrimed = false;
+                gotI = interRing.read(interBuf.data(), static_cast<size_t>(nf));
+            }
+            const float ig = dbToLinSilent(params[G_INTER_VOL].load(std::memory_order_relaxed));
+            if (gotI > 0 && ig > 0.f) {
+                for (size_t i = 0; i < gotI; ++i) {
+                    const float il = interBuf[i * 2] * ig, ir = interBuf[i * 2 + 1] * ig;
+                    for (int c = 0; c < outCh; ++c) {
+                        float& o = out[i * static_cast<size_t>(outCh) + static_cast<size_t>(c)];
+                        o = softClip(o + (c == 0 ? il : ir));
+                    }
+                }
+            }
+        }
         // v4.2: salin keluaran akhir ke output tambahan (cermin).
         if (outCh == 2 && nf > 0) {
             for (int k = 0; k < kMaxMirror; ++k) {
@@ -1249,6 +1274,7 @@ private:
             capRing[k].clear();
             primed[k] = false;
         }
+        interRing.clear(); interPrimed = false; interBuf.assign(blockCap * 2, 0.f);
         // Bantalan mic: mulai 1 burst, boleh tumbuh sampai ~20 ms.
         micBuf.assign(blockCap * 2 * static_cast<size_t>(std::max(1, strips[0].srcCh)), 0.f);
         micFill = 0;
@@ -1372,6 +1398,9 @@ private:
     RingBuffer subRing;               // v4.5: cincin untuk Sub master
     std::atomic<bool> subOn{false};
     FrameRing capRing[2];
+    FrameRing interRing;
+    std::vector<float> interBuf;
+    bool interPrimed = false;
     std::atomic<bool> recording{false};
     std::atomic<bool> recAB{false};
     std::atomic<bool> recQuad{false};
@@ -1418,6 +1447,15 @@ JNIEXPORT jboolean JNICALL Java_com_example_dbxcomp_AudioEngine_nativeStart(
 
 // Dari thread tangkap Kotlin: source 1 = B (MediaProjection), 2 = C (root);
 // [count] float stereo interleaved. Buffer terpisah per sumber (dua thread bisa bersamaan).
+JNIEXPORT void JNICALL Java_com_example_dbxcomp_AudioEngine_nativePushInteraction(
+    JNIEnv* env, jobject, jfloatArray data, jint count) {
+    static float tmp[16384];
+    const jint n = std::min<jint>(std::min<jint>(count, env->GetArrayLength(data)), 16384) & ~1;
+    if (n <= 0) return;
+    env->GetFloatArrayRegion(data, 0, n, tmp);
+    engine().pushInteraction(tmp, static_cast<size_t>(n / 2));
+}
+
 JNIEXPORT void JNICALL Java_com_example_dbxcomp_AudioEngine_nativePushCapture(
     JNIEnv* env, jobject, jint source, jfloatArray data, jint count) {
     static float tmp[2][16384];
